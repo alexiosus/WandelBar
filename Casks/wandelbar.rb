@@ -1,6 +1,6 @@
 cask "wandelbar" do
-  version "0.2.0"
-  sha256 "7fbb12edc635998320aa43bccdb7efd85b12ec5a0b8878a9dcd6173fb931c523"
+  version "0.3.0"
+  sha256 "09e56cb69c341a9f4109c5ba0076eedfdb73a38fa1c04fe98343fe74c6db6404"
 
   url "https://github.com/alexiosus/WandelBar/releases/download/v#{version}/WandelBar-#{version}-macOS-arm64.dmg"
   name "WandelBar"
