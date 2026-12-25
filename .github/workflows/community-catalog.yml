@@ -12,7 +12,7 @@ permissions: {}
 jobs:
   validate:
     if: github.repository == 'alexiosus/WandelBar' && github.ref == 'refs/heads/master'
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 15
     permissions:
       contents: read
@@ -40,7 +40,7 @@ jobs:
 
   upload-previews:
     needs: validate
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
@@ -59,7 +59,7 @@ jobs:
 
   publish:
     needs: upload-previews
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 15
     environment: community-catalog
     permissions:

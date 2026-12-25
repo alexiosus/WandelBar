@@ -206,3 +206,18 @@ class PreviewTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c.upload_previews({'previews': {'a' * 64: self.metadata()}}, folder)
                 api.assert_not_called()
+
+    def test_workflow_avoids_arm64_runner_queue_and_isolates_secrets(self):
+        import subprocess
+        root = Path(__file__).resolve().parents[2]
+        workflow = json.loads(subprocess.check_output([
+            'ruby', '-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.load_file(ARGV[0]))',
+            str(root / '.github/workflows/community-catalog.yml')], text=True))
+        jobs = workflow['jobs']
+        self.assertEqual(jobs['upload-previews']['runs-on'], 'ubuntu-latest')
+        for name in ('validate', 'upload-previews', 'publish'):
+            self.assertNotEqual(jobs[name]['runs-on'], 'macos-26')
+        for name in ('validate', 'upload-previews'):
+            self.assertNotIn('secrets.', str(jobs[name]))
+            self.assertNotIn('environment', jobs[name])
+        self.assertEqual(jobs['publish']['environment'], 'community-catalog')
