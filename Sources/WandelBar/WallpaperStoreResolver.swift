@@ -1,5 +1,6 @@
 import AppKit
 import Darwin
+import ImageIO
 import Photos
 import QuickLookThumbnailing
 import UniformTypeIdentifiers
@@ -9,29 +10,37 @@ struct WallpaperSource: Sendable {
     var renderURL: URL
     var spaceUUID: String?
     var identity: WallpaperIdentity
+    var desktopOptions: DesktopOptionsSnapshot?
 
     init(
         originalURL: URL,
         renderURL: URL,
         spaceUUID: String?,
-        identity: WallpaperIdentity? = nil
+        identity: WallpaperIdentity? = nil,
+        desktopOptions: DesktopOptionsSnapshot? = nil
     ) {
         self.originalURL = originalURL
         self.renderURL = renderURL
         self.spaceUUID = spaceUUID
         self.identity = identity ?? .file(originalURL)
+        self.desktopOptions = desktopOptions
     }
 
     var usesPreparedRenderFile: Bool {
         originalURL.standardizedFileURL.path != renderURL.standardizedFileURL.path
     }
 
-    func withContext(identity: WallpaperIdentity, spaceUUID: String?) -> WallpaperSource {
+    func withContext(
+        identity: WallpaperIdentity,
+        spaceUUID: String?,
+        desktopOptions: DesktopOptionsSnapshot?
+    ) -> WallpaperSource {
         WallpaperSource(
             originalURL: originalURL,
             renderURL: renderURL,
             spaceUUID: spaceUUID,
-            identity: identity
+            identity: identity,
+            desktopOptions: desktopOptions
         )
     }
 }
@@ -63,11 +72,16 @@ struct WallpaperStoreResolver {
     private let photosExporter = PhotosAssetExporter()
     private let imageFilePreparer = QuickLookImageFilePreparer()
     private let activeSpaceResolver = ActiveSpaceResolver()
+    private let indexURL: URL
+    private let generatedDirectory: URL
 
-    private var indexURL: URL {
-        fileManager
+    init(indexURL: URL? = nil, generatedDirectory: URL? = nil) {
+        let appSupport = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("com.apple.wallpaper/Store/Index.plist", isDirectory: false)
+        self.indexURL = indexURL
+            ?? appSupport.appendingPathComponent("com.apple.wallpaper/Store/Index.plist", isDirectory: false)
+        self.generatedDirectory = generatedDirectory
+            ?? appSupport.appendingPathComponent("WandelBar/Generated", isDirectory: true)
     }
 
     func wallpaperSource(for display: DisplaySnapshot) -> WallpaperSourceResolution {
@@ -84,7 +98,17 @@ struct WallpaperStoreResolver {
         let resolution: WallpaperSourceResolution
         switch reference.identity {
         case .file(let url):
-            resolution = imageFilePreparer.prepare(url, display: display)
+            if GeneratedWallpaperPaths.contains(url, in: generatedDirectory) {
+                resolution = .resolved(
+                    WallpaperSource(
+                        originalURL: url,
+                        renderURL: url,
+                        spaceUUID: reference.spaceUUID
+                    )
+                )
+            } else {
+                resolution = imageFilePreparer.prepare(url, display: display)
+            }
         case .photosAsset(let identifier):
             resolution = photosExporter.exportAsset(identifier: identifier)
         }
@@ -92,7 +116,11 @@ struct WallpaperStoreResolver {
         switch resolution {
         case .resolved(let source):
             return .resolved(
-                source.withContext(identity: reference.identity, spaceUUID: reference.spaceUUID)
+                source.withContext(
+                    identity: reference.identity,
+                    spaceUUID: reference.spaceUUID,
+                    desktopOptions: reference.desktopOptions
+                )
             )
         case .blocked, .unsupported, .unavailable:
             return resolution
@@ -106,6 +134,14 @@ struct WallpaperStoreResolver {
             return nil
         }
         return reference.identity
+    }
+
+    /// Store-only placement/color options read from `Index.plist` `EncodedOptionValues`.
+    func storeDesktopOptions(for display: DisplaySnapshot) -> DesktopOptionsSnapshot? {
+        guard case .reference(let reference) = wallpaperReference(for: display) else {
+            return nil
+        }
+        return reference.desktopOptions
     }
 
     /// Store-only support check with the same guarantees as `wallpaperIdentity(for:)`:
@@ -293,12 +329,116 @@ struct WallpaperStoreResolver {
             return .reference(
                 WallpaperReference(
                     identity: identity,
-                    spaceUUID: spaceContext?.activeSpaceUUID ?? candidate.spaceUUID
+                    spaceUUID: spaceContext?.activeSpaceUUID ?? candidate.spaceUUID,
+                    desktopOptions: Self.desktopOptions(fromDesktop: candidate.desktop)
                 )
             )
         }
 
         return .none
+    }
+
+    /// Parses placement (`FillScreen`, `FitToScreen`, `StretchToFillScreen`, `Center`)
+    /// and background fill color from `Index.plist`'s `EncodedOptionValues`.
+    static func desktopOptions(fromDesktop desktop: [String: Any]) -> DesktopOptionsSnapshot? {
+        guard let content = desktop["Content"] as? [String: Any],
+              let encodedData = content["EncodedOptionValues"] as? Data,
+              !encodedData.isEmpty,
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: encodedData,
+                  options: [],
+                  format: nil
+              ) as? [String: Any] else {
+            return nil
+        }
+
+        let values = (plist["values"] as? [String: Any]) ?? plist
+        let placementID = values["placement"].flatMap(firstIdentifierString(in:))
+        let fillColorData = values["color"]
+            .flatMap(firstColorComponents(in:))
+            .flatMap { components -> Data? in
+                guard components.count >= 3 else { return nil }
+                let alpha = components.count >= 4 ? components[3] : 1.0
+                let color = NSColor(
+                    srgbRed: CGFloat(components[0]),
+                    green: CGFloat(components[1]),
+                    blue: CGFloat(components[2]),
+                    alpha: CGFloat(alpha)
+                )
+                return StoredDesktop.archiveColor(color)
+            }
+
+        var imageScaling: Int?
+        var allowClipping: Bool?
+        switch placementID {
+        case "FillScreen":
+            imageScaling = Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue)
+            allowClipping = true
+        case "FitToScreen":
+            imageScaling = Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue)
+            allowClipping = false
+        case "StretchToFillScreen", "StretchToFill":
+            imageScaling = Int(NSImageScaling.scaleAxesIndependently.rawValue)
+            allowClipping = false
+        case "Center":
+            imageScaling = Int(NSImageScaling.scaleNone.rawValue)
+            allowClipping = false
+        default:
+            break
+        }
+
+        guard imageScaling != nil || allowClipping != nil || fillColorData != nil else {
+            return nil
+        }
+
+        return DesktopOptionsSnapshot(
+            imageScaling: imageScaling,
+            allowClipping: allowClipping,
+            fillColorData: fillColorData
+        )
+    }
+
+    private static func firstIdentifierString(in object: Any) -> String? {
+        if let dict = object as? [String: Any] {
+            if let id = dict["id"] as? String {
+                return id
+            }
+            for key in dict.keys.sorted() {
+                if let value = dict[key], let found = firstIdentifierString(in: value) {
+                    return found
+                }
+            }
+        } else if let array = object as? [Any] {
+            for item in array {
+                if let found = firstIdentifierString(in: item) {
+                    return found
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func firstColorComponents(in object: Any) -> [Double]? {
+        if let dict = object as? [String: Any] {
+            if let numbers = dict["components"] as? [NSNumber], numbers.count >= 3 {
+                return numbers.map(\.doubleValue)
+            }
+            if let doubles = dict["components"] as? [Double], doubles.count >= 3 {
+                return doubles
+            }
+            for key in dict.keys.sorted() {
+                if let value = dict[key], let found = firstColorComponents(in: value) {
+                    return found
+                }
+            }
+        } else if let array = object as? [Any] {
+            for item in array {
+                if let found = firstColorComponents(in: item) {
+                    return found
+                }
+            }
+        }
+        return nil
     }
 
     /// Providers that describe a moving wallpaper rather than an image file. They expose no
@@ -537,6 +677,7 @@ struct DesktopCandidate {
 struct WallpaperReference {
     var identity: WallpaperIdentity
     var spaceUUID: String?
+    var desktopOptions: DesktopOptionsSnapshot?
 }
 
 struct ActiveSpaceContext: Equatable {
@@ -643,6 +784,13 @@ private struct QuickLookImageFilePreparer {
     }
 
     func prepare(_ sourceURL: URL, display: DisplaySnapshot) -> WallpaperSourceResolution {
+        var isDirectory = ObjCBool(false)
+        guard sourceURL.isFileURL,
+              fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            return .unavailable
+        }
+
         if canReadDirectly(sourceURL) {
             return .resolved(
                 WallpaperSource(
@@ -685,12 +833,32 @@ private struct QuickLookImageFilePreparer {
             semaphore.signal()
         }
 
-        guard semaphore.wait(timeout: .now() + 30) == .success else {
+        guard semaphore.wait(timeout: .now() + 5) == .success else {
             return .blocked("QuickLook timed out while rendering the wallpaper source")
         }
 
         let snapshot = box.snapshot
         guard let thumbnail = snapshot.thumbnail else {
+            // Third-party wallpaper apps (such as Unsplash Wallpapers) store images inside
+            // their own ~/Library/Containers/<bundle-id>/ directory, where QuickLook refuses
+            // sandbox_extension_issue_file with EPERM. Opening the file directly lets macOS
+            // prompt once for App Data access and read the full-resolution image directly.
+            if canOpenAndDecodeDirectly(sourceURL) {
+                return .resolved(
+                    WallpaperSource(
+                        originalURL: sourceURL,
+                        renderURL: sourceURL,
+                        spaceUUID: nil
+                    )
+                )
+            }
+
+            if Self.isPermissionDeniedError(snapshot.error) {
+                return .blocked(
+                    "macOS blocked access to the current wallpaper file. Allow WandelBar in System Settings → Privacy & Security, or re-select the image in System Settings → Wallpaper."
+                )
+            }
+
             if let data = qlmanageThumbnailData(for: sourceURL, display: display) {
                 do {
                     try data.write(to: outputURL, options: .atomic)
@@ -766,8 +934,12 @@ private struct QuickLookImageFilePreparer {
             return nil
         }
 
-        guard termination.wait(timeout: .now() + 30) == .success else {
+        guard termination.wait(timeout: .now() + 3) == .success else {
             process.terminate()
+            let pid = process.processIdentifier
+            if pid > 0 {
+                _ = Darwin.kill(pid, SIGKILL)
+            }
             return nil
         }
 
@@ -811,20 +983,31 @@ private struct QuickLookImageFilePreparer {
             return false
         }
 
-        let path = url.standardizedFileURL.path
-        let appSupportPath = fileManager
-            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("WandelBar", isDirectory: true)
-            .standardizedFileURL
-            .path
+        return CGImageSourceCreateWithURL(url as CFURL, nil) != nil
+    }
 
-        if path == appSupportPath || path.hasPrefix(appSupportPath + "/") {
+    private func canOpenAndDecodeDirectly(_ url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return false
+        }
+        return CGImageSourceGetCount(source) > 0
+    }
+
+    static func isPermissionDeniedError(_ error: Error?) -> Bool {
+        guard let nsError = error as NSError? else { return false }
+        if nsError.domain == NSPOSIXErrorDomain,
+           nsError.code == Int(EPERM) || nsError.code == Int(EACCES) {
             return true
         }
-
-        return path.hasPrefix("/System/")
-            || path.hasPrefix("/Library/Desktop Pictures/")
-            || path.hasPrefix("/Library/Application Support/")
+        if nsError.domain == NSCocoaErrorDomain,
+           nsError.code == NSFileReadNoPermissionError {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isPermissionDeniedError(underlying)
+        }
+        return false
     }
 
     private func preparedImageURL(for sourceURL: URL, display: DisplaySnapshot) -> URL {

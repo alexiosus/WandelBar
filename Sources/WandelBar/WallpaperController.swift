@@ -25,6 +25,7 @@ final class WallpaperController: NSObject {
         static let enabled = "WandelBar.enabled"
         static let storedDesktops = "WandelBar.storedDesktops"
         static let dontApplyOnLockScreen = "WandelBar.dontApplyOnLockScreen"
+        static let hideMenuBarIcon = "WandelBar.hideMenuBarIcon"
     }
 
     private let sourceResolver = WallpaperStoreResolver()
@@ -80,6 +81,16 @@ final class WallpaperController: NSObject {
         defaults.bool(forKey: DefaultsKey.dontApplyOnLockScreen)
     }
 
+    var isMenuBarIconHidden: Bool {
+        defaults.bool(forKey: DefaultsKey.hideMenuBarIcon)
+    }
+
+    func setMenuBarIconHidden(_ hidden: Bool) {
+        guard isMenuBarIconHidden != hidden else { return }
+        defaults.set(hidden, forKey: DefaultsKey.hideMenuBarIcon)
+        notifyStateChanged()
+    }
+
     func setDontApplyOnLockScreen(_ enabled: Bool) {
         defaults.set(enabled, forKey: DefaultsKey.dontApplyOnLockScreen)
         if !enabled {
@@ -92,11 +103,21 @@ final class WallpaperController: NSObject {
 
     /// The active Space of the display the popover is shown on. Edits target this Space.
     var editingSpaceUUID: String? {
-        let screen = editingDisplayID.flatMap(screen(forDisplayID:))
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-        guard let screen else { return nil }
+        guard let screen = preferredEditingScreen else { return nil }
         return sourceResolver.activeSpaceUUID(for: DisplaySnapshot(screen: screen))
+    }
+
+    private var preferredEditingScreen: NSScreen? {
+        if let editingScreen = editingDisplayID.flatMap(screen(forDisplayID:)),
+           DisplaySnapshot(screen: editingScreen).hasMenuBar {
+            return editingScreen
+        }
+        if let mainScreen = NSScreen.main,
+           DisplaySnapshot(screen: mainScreen).hasMenuBar {
+            return mainScreen
+        }
+        return NSScreen.screens.first(where: { DisplaySnapshot(screen: $0).hasMenuBar })
+            ?? NSScreen.screens.first
     }
 
     func setEditingScreen(_ screen: NSScreen?) {
@@ -169,7 +190,7 @@ final class WallpaperController: NSObject {
             restoreOriginals(
                 removeRestoredEntries: true,
                 onlyGeneratedCurrentWallpapers: true,
-                matchingSpace: { $0 == space }
+                matching: { _, candidateSpace in candidateSpace == space }
             )
         }
     }
@@ -225,13 +246,13 @@ final class WallpaperController: NSObject {
         isSessionActive = true
         ensureSupportDirectories()
 
-        // A disabled Space may become visible after launch or a Space switch. Restore
-        // its original before excluding it from the render pass.
+        // A disabled Space or a secondary display without a menu bar may carry a generated
+        // wallpaper after launch or display reconfiguration. Restore its original first.
         restoreOriginals(
             removeRestoredEntries: true,
             onlyGeneratedCurrentWallpapers: true,
-            matchingSpace: { [settingsStore] space in
-                !settingsStore.isEffectEnabled(for: space)
+            matching: { [settingsStore] display, space in
+                !display.hasMenuBar || !settingsStore.isEffectEnabled(for: space)
             },
             notifyWhenFinished: false
         )
@@ -341,7 +362,7 @@ final class WallpaperController: NSObject {
     private func restoreOriginals(
         removeRestoredEntries: Bool,
         onlyGeneratedCurrentWallpapers: Bool,
-        matchingSpace: (String?) -> Bool = { _ in true },
+        matching: (DisplaySnapshot, String?) -> Bool = { _, _ in true },
         notifyWhenFinished: Bool = true
     ) {
         var saved = storedDesktops
@@ -353,17 +374,42 @@ final class WallpaperController: NSObject {
                 continue
             }
             let activeSpaceUUID = sourceResolver.activeSpaceUUID(for: display)
-            guard matchingSpace(activeSpaceUUID) else { continue }
-            guard let storedEntry = Self.savedDesktopEntry(
+            guard matching(display, activeSpaceUUID) else { continue }
+            let isCurrentGenerated = currentWallpaperIsGenerated(for: screen)
+
+            let entryKey: String?
+            let stored: StoredDesktop
+            if let storedEntry = Self.savedDesktopEntry(
                 for: display,
                 spaceUUID: activeSpaceUUID,
                 in: saved
-            ) else { continue }
-            let stored = storedEntry.desktop
+            ) {
+                entryKey = storedEntry.key
+                stored = storedEntry.desktop
+            } else if isCurrentGenerated {
+                let generatedCandidates = [
+                    sourceResolver.wallpaperIdentity(for: display)?.fileURL,
+                    NSWorkspace.shared.desktopImageURL(for: screen)
+                ]
+                    .compactMap { $0 }
+                    .filter { isGeneratedWallpaperURL($0) }
+                guard let recovered = GeneratedWallpaperRecovery.recoverStoredDesktop(
+                    generatedURLs: generatedCandidates,
+                    displayIDs: [display.id, display.legacyID],
+                    spaceUUID: activeSpaceUUID,
+                    fallbackStoredDesktop: nil,
+                    generatedDirectory: generatedDirectory,
+                    in: saved
+                ) else { continue }
+                entryKey = nil
+                stored = recovered
+            } else {
+                continue
+            }
 
             guard let url = stored.url else {
-                if removeRestoredEntries, !currentWallpaperIsGenerated(for: screen) {
-                    removeStoredEntry(storedEntry.key, from: &saved)
+                if removeRestoredEntries, !isCurrentGenerated, let entryKey {
+                    removeStoredEntry(entryKey, from: &saved)
                 } else {
                     failures.append("\(screen.localizedName): stored original URL is invalid")
                 }
@@ -374,8 +420,8 @@ final class WallpaperController: NSObject {
                 // Never delete the generated file that is still active merely because its
                 // original disappeared. Keep recovery metadata and report the failure. If the
                 // user already selected another wallpaper, the stale entry is safe to remove.
-                if removeRestoredEntries, !currentWallpaperIsGenerated(for: screen) {
-                    removeStoredEntry(storedEntry.key, from: &saved)
+                if removeRestoredEntries, !isCurrentGenerated, let entryKey {
+                    removeStoredEntry(entryKey, from: &saved)
                 } else {
                     failures.append("\(screen.localizedName): original wallpaper no longer exists")
                 }
@@ -383,25 +429,27 @@ final class WallpaperController: NSObject {
             }
 
             if WallpaperRestorePolicy.shouldAbandonStoredOriginal(
-                currentIsGenerated: currentWallpaperIsGenerated(for: screen),
+                currentIsGenerated: isCurrentGenerated,
                 unsupportedReason: unsupportedWallpaperReason(for: screen)
             ) {
-                if removeRestoredEntries {
-                    removeStoredEntry(storedEntry.key, from: &saved)
+                if removeRestoredEntries, let entryKey {
+                    removeStoredEntry(entryKey, from: &saved)
                 }
                 continue
             }
 
-            if onlyGeneratedCurrentWallpapers,
-               !currentWallpaperIsGenerated(for: screen) {
+            if onlyGeneratedCurrentWallpapers, !isCurrentGenerated {
                 continue
             }
 
             do {
-                try NSWorkspace.shared.setDesktopImageURL(url, for: screen, options: stored.workspaceOptions)
+                let restoredOptions = stored
+                    .normalized(preferring: sourceResolver.storeDesktopOptions(for: display))
+                    .workspaceOptions
+                try NSWorkspace.shared.setDesktopImageURL(url, for: screen, options: restoredOptions)
 
-                if removeRestoredEntries {
-                    removeStoredEntry(storedEntry.key, from: &saved)
+                if removeRestoredEntries, let entryKey {
+                    removeStoredEntry(entryKey, from: &saved)
                 }
             } catch {
                 failures.append(screen.localizedName)
@@ -433,6 +481,7 @@ final class WallpaperController: NSObject {
         var reason: String?
         for screen in NSScreen.screens {
             let display = DisplaySnapshot(screen: screen)
+            guard display.hasMenuBar else { continue }
             if sourceResolver.activeSpaceContext(for: display)?.isFullscreen == true {
                 continue
             }
@@ -484,8 +533,8 @@ final class WallpaperController: NSObject {
         restoreOriginals(
             removeRestoredEntries: true,
             onlyGeneratedCurrentWallpapers: true,
-            matchingSpace: { [settingsStore] space in
-                !settingsStore.isEffectEnabled(for: space)
+            matching: { [settingsStore] display, space in
+                !display.hasMenuBar || !settingsStore.isEffectEnabled(for: space)
             },
             notifyWhenFinished: false
         )
@@ -509,6 +558,7 @@ final class WallpaperController: NSObject {
         let generatedDirectory = self.generatedDirectory
         let inputs = NSScreen.screens.compactMap { screen -> ScreenInput? in
             let display = DisplaySnapshot(screen: screen)
+            guard display.hasMenuBar else { return nil }
             let spaceContext = sourceResolver.activeSpaceContext(for: display)
             // NSWorkspace cannot target a fullscreen Space. Applying while one is active
             // mutates an ordinary desktop behind it and changes the lock-screen wallpaper.
@@ -572,7 +622,7 @@ final class WallpaperController: NSObject {
             switch Self.preparedWallpaperSource(
                 for: input,
                 saved: saved,
-                resolver: WallpaperStoreResolver(),
+                resolver: WallpaperStoreResolver(generatedDirectory: previewGeneratedDirectory),
                 generatedDirectory: previewGeneratedDirectory
             ) {
             case .success(let prepared):
@@ -589,9 +639,7 @@ final class WallpaperController: NSObject {
     }
 
     private var presetPreviewScreen: NSScreen? {
-        editingDisplayID.flatMap(screen(forDisplayID:))
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
+        preferredEditingScreen
     }
 
     private func finishApply(outcome: GenerationOutcome, revision: UInt64) {
@@ -703,7 +751,7 @@ final class WallpaperController: NSObject {
         generatedDirectory: URL
     ) -> GenerationOutcome {
         let renderer = WallpaperRenderer()
-        let resolver = WallpaperStoreResolver()
+        let resolver = WallpaperStoreResolver(generatedDirectory: generatedDirectory)
         var results: [ScreenResult] = []
         var failures: [String] = []
         var unsupported: [String] = []
@@ -762,7 +810,7 @@ final class WallpaperController: NSObject {
         return GenerationOutcome(results: results, failures: failures, unsupported: unsupported)
     }
 
-    nonisolated private static func preparedWallpaperSource(
+    nonisolated static func preparedWallpaperSource(
         for input: ScreenInput,
         saved: [String: StoredDesktop],
         resolver: WallpaperStoreResolver,
@@ -798,6 +846,11 @@ final class WallpaperController: NSObject {
             return .failure(unsupportedError(WallpaperStoreResolver.videoWallpaperReason))
         }
 
+        let effectiveOptions = DesktopOptionsSnapshot.resolve(
+            storeOptions: resolvedSource?.desktopOptions,
+            workspaceOptions: input.options
+        )
+
         let currentIsGenerated = [workspaceURL, resolvedURL]
             .compactMap { $0 }
             .contains { isGeneratedWallpaperURL($0, generatedDirectory: generatedDirectory) }
@@ -808,7 +861,7 @@ final class WallpaperController: NSObject {
            !isGeneratedWallpaperURL(resolvedURL, generatedDirectory: generatedDirectory) {
             let storedDesktop = StoredDesktop.capture(
                 url: resolvedURL,
-                options: input.options,
+                options: effectiveOptions,
                 sourceIdentity: resolvedSource.identity
             )
             return .success(
@@ -823,50 +876,83 @@ final class WallpaperController: NSObject {
         }
 
         if currentIsGenerated {
-            let existing = GeneratedWallpaperRecovery.storedDesktop(
-                matching: currentURL,
+            let generatedCandidates = [resolvedURL, workspaceURL]
+                .compactMap { $0 }
+                .filter { isGeneratedWallpaperURL($0, generatedDirectory: generatedDirectory) }
+
+            let existing = GeneratedWallpaperRecovery.recoverStoredDesktop(
+                generatedURLs: generatedCandidates,
                 displayIDs: [display.id, display.legacyID],
-                in: saved
-            ) ?? savedDesktop(
-                for: display,
                 spaceUUID: sourceSpaceUUID,
+                fallbackStoredDesktop: savedDesktop(
+                    for: display,
+                    spaceUUID: sourceSpaceUUID,
+                    in: saved
+                ),
+                generatedDirectory: generatedDirectory,
                 in: saved
             )
-            guard let existing, let existingURL = existing.url,
-                  !isGeneratedWallpaperURL(existingURL, generatedDirectory: generatedDirectory) else {
-                return .failure(sourceError("original wallpaper is not available"))
+
+            if let existing, let existingURL = existing.url,
+               !isGeneratedWallpaperURL(existingURL, generatedDirectory: generatedDirectory) {
+                switch resolver.preparedSource(originalURL: existingURL, for: display) {
+                case .resolved(let preparedSource):
+                    let recoveredIdentity = existing.sourceIdentity
+                        .flatMap(WallpaperIdentity.init(stableIdentifier:))
+                        ?? preparedSource.identity
+                    var recoveredDesktop = existing.normalized(
+                        preferring: resolvedSource?.desktopOptions
+                    )
+                    recoveredDesktop.urlString = preparedSource.originalURL.absoluteString
+                    recoveredDesktop.sourceIdentity = recoveredIdentity.stableIdentifier
+                    return .success(
+                        PreparedWallpaper(
+                            storedDesktop: recoveredDesktop,
+                            renderSource: preparedSource,
+                            originalURL: preparedSource.originalURL,
+                            spaceUUID: sourceSpaceUUID,
+                            sourceIdentity: recoveredIdentity
+                        )
+                    )
+                case .blocked(let reason):
+                    return .failure(sourceError(reason))
+                case .unsupported(let reason):
+                    return .failure(unsupportedError(reason))
+                case .unavailable:
+                    break
+                }
             }
 
-            switch resolver.preparedSource(originalURL: existingURL, for: display) {
-            case .resolved(let preparedSource):
-                let recoveredIdentity = existing.sourceIdentity
-                    .flatMap(WallpaperIdentity.init(stableIdentifier:))
-                    ?? preparedSource.identity
-                var recoveredDesktop = existing
-                recoveredDesktop.urlString = preparedSource.originalURL.absoluteString
-                recoveredDesktop.sourceIdentity = recoveredIdentity.stableIdentifier
+            if let workspaceURL,
+               !isGeneratedWallpaperURL(workspaceURL, generatedDirectory: generatedDirectory),
+               !WallpaperStoreResolver.isDynamicWallpaperPlaceholder(workspaceURL),
+               case .resolved(let preparedWorkspace) = resolver.preparedSource(
+                   originalURL: workspaceURL,
+                   for: display
+               ) {
+                let workspaceDesktop = StoredDesktop.capture(
+                    url: preparedWorkspace.originalURL,
+                    options: effectiveOptions,
+                    sourceIdentity: preparedWorkspace.identity
+                )
                 return .success(
                     PreparedWallpaper(
-                        storedDesktop: recoveredDesktop,
-                        renderSource: preparedSource,
-                        originalURL: preparedSource.originalURL,
+                        storedDesktop: workspaceDesktop,
+                        renderSource: preparedWorkspace,
+                        originalURL: preparedWorkspace.originalURL,
                         spaceUUID: sourceSpaceUUID,
-                        sourceIdentity: recoveredIdentity
+                        sourceIdentity: preparedWorkspace.identity
                     )
                 )
-            case .blocked(let reason):
-                return .failure(sourceError(reason))
-            case .unsupported(let reason):
-                return .failure(unsupportedError(reason))
-            case .unavailable:
-                return .failure(sourceError("original wallpaper is not available"))
             }
+
+            return .failure(sourceError("original wallpaper is not available"))
         }
 
         let fallbackIdentity = WallpaperIdentity.file(currentURL)
         let storedDesktop = StoredDesktop.capture(
             url: currentURL,
-            options: input.options,
+            options: effectiveOptions,
             sourceIdentity: resolvedSource?.identity ?? fallbackIdentity
         )
 
@@ -929,6 +1015,12 @@ final class WallpaperController: NSObject {
             if sourceResolver.activeSpaceContext(for: display)?.isFullscreen == true {
                 continue
             }
+            if !display.hasMenuBar {
+                if currentWallpaperIsGenerated(for: screen) {
+                    return true
+                }
+                continue
+            }
 
             let activeSpaceUUID = sourceResolver.activeSpaceUUID(for: display)
             guard settingsStore.isEffectEnabled(for: activeSpaceUUID) else { continue }
@@ -937,12 +1029,21 @@ final class WallpaperController: NSObject {
                 spaceUUID: activeSpaceUUID,
                 in: saved
             )
+            let workspaceURL = NSWorkspace.shared.desktopImageURL(for: screen)
+            let hasMatchingStoredGeneratedFile = stored.map { desktop in
+                guard let generatedPath = desktop.generatedPath, let workspaceURL else {
+                    return true
+                }
+                return URL(fileURLWithPath: generatedPath).standardizedFileURL.path
+                    == workspaceURL.standardizedFileURL.path
+            } ?? false
             if WallpaperRefreshPolicy.shouldRefresh(
-                workspaceURL: NSWorkspace.shared.desktopImageURL(for: screen),
+                workspaceURL: workspaceURL,
                 storeIdentity: sourceResolver.wallpaperIdentity(for: display),
                 savedSourceIdentity: stored?.sourceIdentity,
                 savedURL: stored?.url,
-                generatedDirectory: generatedDirectory
+                generatedDirectory: generatedDirectory,
+                hasMatchingStoredGeneratedFile: hasMatchingStoredGeneratedFile
             ) {
                 return true
             }
@@ -1061,6 +1162,9 @@ final class WallpaperController: NSObject {
 
         for screen in NSScreen.screens {
             let display = DisplaySnapshot(screen: screen)
+            if transition == .unlock, !display.hasMenuBar {
+                continue
+            }
             if sourceResolver.activeSpaceContext(for: display)?.isFullscreen == true {
                 continue
             }
@@ -1088,7 +1192,7 @@ final class WallpaperController: NSObject {
             }
 
             let options = transition == .lock
-                ? stored.workspaceOptions
+                ? stored.normalized(preferring: sourceResolver.storeDesktopOptions(for: display)).workspaceOptions
                 : generatedWallpaperOptions
             do {
                 try NSWorkspace.shared.setDesktopImageURL(targetURL, for: screen, options: options)
@@ -1119,9 +1223,12 @@ final class WallpaperController: NSObject {
     }
 
     private var generatedWallpaperOptions: [NSWorkspace.DesktopImageOptionKey: Any] {
+        // Generated renders already match the screen's exact pixel dimensions, so
+        // proportional Fill Screen renders them 1:1 without poisoning NSWorkspace's
+        // desktopImageOptions with `.scaleAxesIndependently` (stretch).
         [
-            .imageScaling: NSImageScaling.scaleAxesIndependently.rawValue,
-            .allowClipping: false
+            .imageScaling: NSImageScaling.scaleProportionallyUpOrDown.rawValue,
+            .allowClipping: true
         ]
     }
 
@@ -1289,12 +1396,7 @@ final class WallpaperController: NSObject {
         source: URL,
         generatedDirectory: URL
     ) -> URL {
-        let sourceName = source.deletingPathExtension().lastPathComponent
-        let safeSourceName = sourceName
-            .unicodeScalars
-            .map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
-            .reduce(into: "") { $0.append($1) }
-            .prefix(42)
+        let safeSourceName = GeneratedWallpaperPaths.safeSourceName(for: source)
 
         let size = display.pixelSize
         // A unique URL forces macOS to reload rapid consecutive changes instead of reusing
@@ -1337,7 +1439,7 @@ final class WallpaperController: NSObject {
     }
 }
 
-private struct PreparedWallpaper {
+struct PreparedWallpaper {
     var storedDesktop: StoredDesktop
     var renderSource: WallpaperSource
     var originalURL: URL
@@ -1345,7 +1447,7 @@ private struct PreparedWallpaper {
     var sourceIdentity: WallpaperIdentity
 }
 
-private struct ScreenInput: Sendable {
+struct ScreenInput: Sendable {
     var display: DisplaySnapshot
     var spaceUUID: String?
     var workspaceURL: URL?

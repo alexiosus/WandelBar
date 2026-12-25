@@ -19,6 +19,7 @@ let package = Package(
             name: "WandelBar",
             dependencies: ["CArchive", .product(name: "Sparkle", package: "Sparkle")],
             resources: [
+                .copy("Resources/AppIcons"),
                 .copy("Resources/Preview"),
                 .copy("Resources/Textures"),
                 .copy("Resources/Community")

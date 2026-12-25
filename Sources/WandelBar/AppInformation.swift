@@ -16,6 +16,7 @@ enum AppInformation {
 }
 
 struct AboutWandelBarView: View {
+    @ObservedObject private var iconManager = AppIconManager.shared
     @State private var showingNotices = false
     private let noticesText = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -23,7 +24,7 @@ struct AboutWandelBarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
-                Image(nsImage: NSApplication.shared.applicationIconImage)
+                Image(nsImage: iconManager.currentIconImage)
                     .resizable().frame(width: 64, height: 64)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("WandelBar").font(.title.bold())

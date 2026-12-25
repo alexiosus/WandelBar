@@ -56,6 +56,26 @@ struct StoredDesktop: Codable, Sendable {
         )
     }
 
+    /// Repairs entries poisoned by legacy `generatedWallpaperOptions` (`.scaleAxesIndependently`
+    /// where `NSWorkspace` omitted `allowClipping`) unless the wallpaper store explicitly
+    /// records `StretchToFillScreen`.
+    func normalized(preferring storeOptions: DesktopOptionsSnapshot? = nil) -> StoredDesktop {
+        var copy = self
+        let stretchRaw = Int(NSImageScaling.scaleAxesIndependently.rawValue)
+        let storeIsExplicitStretch = storeOptions?.imageScaling == stretchRaw
+            && storeOptions?.allowClipping == false
+
+        if copy.imageScaling == stretchRaw, copy.allowClipping == nil, !storeIsExplicitStretch {
+            copy.imageScaling = storeOptions?.imageScaling
+                ?? Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue)
+            copy.allowClipping = storeOptions?.allowClipping ?? true
+            if copy.fillColorData == nil {
+                copy.fillColorData = storeOptions?.fillColorData
+            }
+        }
+        return copy
+    }
+
     static func archiveColor(_ color: NSColor?) -> Data? {
         guard let color else { return nil }
         return try? NSKeyedArchiver.archivedData(withRootObject: color, requiringSecureCoding: true)
@@ -74,10 +94,49 @@ struct DesktopOptionsSnapshot: Sendable {
     var allowClipping: Bool?
     var fillColorData: Data?
 
+    init(
+        imageScaling: Int? = nil,
+        allowClipping: Bool? = nil,
+        fillColorData: Data? = nil
+    ) {
+        self.imageScaling = imageScaling
+        self.allowClipping = allowClipping
+        self.fillColorData = fillColorData
+    }
+
     init(options: [NSWorkspace.DesktopImageOptionKey: Any]) {
         imageScaling = (options[.imageScaling] as? NSNumber)?.intValue
         allowClipping = (options[.allowClipping] as? NSNumber)?.boolValue
         fillColorData = StoredDesktop.archiveColor(options[.fillColor] as? NSColor)
+    }
+
+    /// Resolves effective desktop placement options, preferring the wallpaper store's
+    /// `EncodedOptionValues` over `NSWorkspace.desktopImageOptions(for:)` (which retains
+    /// stale scaling values across System Settings wallpaper changes).
+    static func resolve(
+        storeOptions: DesktopOptionsSnapshot?,
+        workspaceOptions: DesktopOptionsSnapshot
+    ) -> DesktopOptionsSnapshot {
+        if let storeOptions {
+            return DesktopOptionsSnapshot(
+                imageScaling: storeOptions.imageScaling ?? workspaceOptions.sanitized.imageScaling,
+                allowClipping: storeOptions.allowClipping ?? workspaceOptions.sanitized.allowClipping,
+                fillColorData: storeOptions.fillColorData ?? workspaceOptions.fillColorData
+            )
+        }
+        return workspaceOptions.sanitized
+    }
+
+    var sanitized: DesktopOptionsSnapshot {
+        let stretchRaw = Int(NSImageScaling.scaleAxesIndependently.rawValue)
+        if imageScaling == stretchRaw, allowClipping == nil {
+            return DesktopOptionsSnapshot(
+                imageScaling: Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue),
+                allowClipping: true,
+                fillColorData: fillColorData
+            )
+        }
+        return self
     }
 }
 
@@ -96,6 +155,14 @@ struct DisplaySnapshot: Sendable {
     var visibleFrame: CGRect
     var backingScaleFactor: CGFloat
     var statusBarThickness: CGFloat
+    var hasMenuBar: Bool
+
+    static func displayHasMenuBar(
+        isPrimaryDisplay: Bool,
+        screensHaveSeparateSpaces: Bool
+    ) -> Bool {
+        screensHaveSeparateSpaces || isPrimaryDisplay
+    }
 
     var pixelSize: CGSize {
         CGSize(
@@ -118,6 +185,10 @@ struct DisplaySnapshot: Sendable {
         visibleFrame = screen.visibleFrame
         backingScaleFactor = screen.backingScaleFactor
         statusBarThickness = NSStatusBar.system.thickness
+        hasMenuBar = Self.displayHasMenuBar(
+            isPrimaryDisplay: screen.isPrimaryDisplay,
+            screensHaveSeparateSpaces: NSScreen.screensHaveSeparateSpaces
+        )
     }
 
     init(
@@ -128,7 +199,8 @@ struct DisplaySnapshot: Sendable {
         frame: CGRect,
         visibleFrame: CGRect? = nil,
         backingScaleFactor: CGFloat,
-        statusBarThickness: CGFloat
+        statusBarThickness: CGFloat,
+        hasMenuBar: Bool = true
     ) {
         self.id = id
         self.legacyID = legacyID ?? id
@@ -138,6 +210,7 @@ struct DisplaySnapshot: Sendable {
         self.visibleFrame = visibleFrame ?? frame
         self.backingScaleFactor = backingScaleFactor
         self.statusBarThickness = statusBarThickness
+        self.hasMenuBar = hasMenuBar
     }
 }
 
@@ -166,5 +239,13 @@ extension NSScreen {
 
         let uuid = unmanagedUUID.takeRetainedValue()
         return CFUUIDCreateString(nil, uuid) as String
+    }
+
+    var isPrimaryDisplay: Bool {
+        if let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
+            return CGDisplayIsMain(number.uint32Value) != 0
+        }
+
+        return self === NSScreen.screens.first || frame.origin == .zero
     }
 }

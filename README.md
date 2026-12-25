@@ -50,8 +50,9 @@ app makes the menu bar itself changeable.
   strength controls.
 - **Scope:** use one design as the default or create an explicit override for the current desktop
   Space.
-- **System behavior:** launch at login, keep the original wallpaper on the lock screen, and enable or
-  disable the effect at any time.
+- **System behavior:** launch at login, keep the original wallpaper on the lock screen, hide the
+  menu bar icon while running in the background, choose from 13 app icons, and enable or disable
+  the effect at any time.
 
 Changes are rendered as you make them. WandelBar follows wallpaper, display, and Space changes, and
 restores the original wallpaper when the effect is turned off.
@@ -152,7 +153,7 @@ You can update from within WandelBar, or run
 > browse unrelated files.
 
 Opening `WandelBar.app` again while the app is already running brings the existing settings popover
-forward.
+forward—even when the menu bar icon is hidden.
 
 <p align="center">
   <img src="docs/panel.png" width="620" alt="Main settings panel and presets catalog">

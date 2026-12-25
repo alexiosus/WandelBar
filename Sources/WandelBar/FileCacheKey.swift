@@ -17,12 +17,15 @@ enum FileCacheKey {
             .contentModificationDateKey,
             .fileSizeKey
         ])
-        let contentDigest = (try? Data(contentsOf: standardizedURL, options: .mappedIfSafe))
-            .map { data in
-                SHA256.hash(data: data)
-                    .map { String(format: "%02x", $0) }
-                    .joined()
-            } ?? "unreadable-content"
+        let contentDigest: String
+        if FileManager.default.isReadableFile(atPath: standardizedURL.path),
+           let data = try? Data(contentsOf: standardizedURL, options: .mappedIfSafe) {
+            contentDigest = SHA256.hash(data: data)
+                .map { String(format: "%02x", $0) }
+                .joined()
+        } else {
+            contentDigest = "unreadable-content"
+        }
 
         return digest([
             standardizedURL.absoluteString,

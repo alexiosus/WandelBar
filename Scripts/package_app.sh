@@ -56,6 +56,8 @@ printf '\n\nSparkle software update framework\n\n' >> "$RESOURCES_DIR/THIRD_PART
 cat "$SPARKLE_ROOT/LICENSE" >> "$RESOURCES_DIR/THIRD_PARTY_NOTICES.txt"
 mkdir -p "$RESOURCES_DIR/Community"
 cp Sources/WandelBar/Resources/Community/*.json "$RESOURCES_DIR/Community/"
+mkdir -p "$RESOURCES_DIR/AppIcons"
+cp Sources/WandelBar/Resources/AppIcons/*.png "$RESOURCES_DIR/AppIcons/"
 mkdir -p "$RESOURCES_DIR/Preview"
 cp "Sources/WandelBar/Resources/Preview/PresetSampleBackground.png" "$RESOURCES_DIR/Preview/PresetSampleBackground.png"
 cp "Sources/WandelBar/Resources/Preview/PresetSampleSource.png" "$RESOURCES_DIR/Preview/PresetSampleSource.png"

@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.0
+
+### New
+
+- **Custom app icons:** choose from 13 Liquid Glass app icons—led by the new default **Midnight**
+  icon alongside **Daylight**, **Prism**, **Graphite**, **Azure**, **Crimson**, **Emerald**,
+  **Mint**, **Neon**, **Sunset**, **Dawn**, **Copper**, and **Amber**—from **Options (⋯) → App
+  Icon…**. Your selection updates Finder, Spotlight, the Dock, and **About WandelBar**, and
+  persists across launches and updates.
+- **Hide menu bar icon:** keep WandelBar running in the background—reacting to wallpaper, Space,
+  display, and lock-screen changes—without showing an icon in the menu bar. Launch WandelBar again
+  from Applications, Spotlight, or Launchpad at any time to reveal the settings popover
+  temporarily, or open a standalone settings window when the menu bar is crowded behind the camera
+  notch.
+
+### Improvements and fixes
+
+- **External displays:** fixed an `"original wallpaper is not available"` error and prevented
+  reverting to an older wallpaper when connecting an external display after applying a preset.
+- **Displays without a menu bar:** secondary displays are now left untouched when **Displays have
+  separate Spaces** is turned off, and any previously generated WandelBar image on those displays
+  is automatically restored to the original wallpaper.
+- **Wallpaper aspect ratio and placement:** WandelBar now reads placement modes (`Fill Screen`,
+  `Fit to Screen`, `Stretch to Fill Screen`, and `Center`) and background fill colors directly from
+  the macOS wallpaper store instead of relying on stale `NSWorkspace` scaling flags. This prevents
+  wallpapers from stretching on ultrawide or secondary monitors and automatically repairs affected
+  saved entries.
+- **Faster wallpaper loading and third-party wallpaper apps:** readable wallpaper files load
+  directly at full resolution without unnecessary QuickLook copies, wallpapers stored inside other
+  apps' containers (such as Unsplash Wallpapers) no longer stall behind 30-second `qlmanage`
+  timeouts, and missing wallpaper files fail immediately without delaying the preset catalog.
+
 ## 0.2.0
 
 ### New

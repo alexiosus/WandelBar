@@ -63,6 +63,15 @@ enum GeneratedWallpaperPaths {
         let candidatePath = candidate.standardizedFileURL.path
         return candidatePath.hasPrefix(directoryPath + "/")
     }
+
+    static func safeSourceName(for source: URL) -> String {
+        let sourceName = source.deletingPathExtension().lastPathComponent
+        let sanitized = sourceName
+            .unicodeScalars
+            .map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
+            .reduce(into: "") { $0.append($1) }
+        return String(sanitized.prefix(42))
+    }
 }
 
 enum WallpaperCurrentness {
@@ -107,10 +116,15 @@ enum WallpaperRefreshPolicy {
         storeIdentity: WallpaperIdentity?,
         savedSourceIdentity: String?,
         savedURL: URL?,
-        generatedDirectory: URL
+        generatedDirectory: URL,
+        hasMatchingStoredGeneratedFile: Bool = true
     ) -> Bool {
         guard let workspaceURL else { return true }
         guard GeneratedWallpaperPaths.contains(workspaceURL, in: generatedDirectory) else {
+            return true
+        }
+
+        guard hasMatchingStoredGeneratedFile else {
             return true
         }
 
@@ -148,14 +162,109 @@ enum GeneratedWallpaperRecovery {
         let generatedPath = generatedURL.standardizedFileURL.path
         let uniqueDisplayIDs = Set(displayIDs)
 
-        return saved.first { element in
-            let (key, desktop) = element
-            let belongsToDisplay = uniqueDisplayIDs.contains(key)
-                || uniqueDisplayIDs.contains { key.hasPrefix($0 + "::") }
-            guard belongsToDisplay, let storedPath = desktop.generatedPath else {
-                return false
+        if let sameDisplay = saved.first(where: { key, desktop in
+            belongsToDisplay(key: key, displayIDs: uniqueDisplayIDs)
+                && matchesGeneratedPath(desktop.generatedPath, expectedPath: generatedPath)
+        })?.value {
+            return sameDisplay
+        }
+
+        // When a secondary display connects, macOS often initializes its wallpaper from
+        // SystemDefault or Space.Default, which points to the primary display's active
+        // WandelBar render. Falling back across displays recovers the shared original.
+        return saved
+            .sorted { $0.key < $1.key }
+            .first { _, desktop in
+                matchesGeneratedPath(desktop.generatedPath, expectedPath: generatedPath)
+            }?.value
+    }
+
+    static func recoverStoredDesktop(
+        generatedURLs: [URL],
+        displayIDs: [String],
+        spaceUUID: String?,
+        fallbackStoredDesktop: StoredDesktop?,
+        generatedDirectory: URL,
+        in saved: [String: StoredDesktop],
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> StoredDesktop? {
+        func isUsableOriginal(_ desktop: StoredDesktop) -> Bool {
+            guard let url = desktop.url else { return false }
+            return !GeneratedWallpaperPaths.contains(url, in: generatedDirectory)
+        }
+        func isExistingUsableOriginal(_ desktop: StoredDesktop) -> Bool {
+            guard isUsableOriginal(desktop), let url = desktop.url else { return false }
+            return !url.isFileURL || fileExists(url.path)
+        }
+
+        let uniqueDisplayIDs = Set(displayIDs)
+        let candidatePaths = generatedURLs.map { $0.standardizedFileURL.path }
+
+        for expectedPath in candidatePaths {
+            if let sameDisplay = saved.first(where: { key, desktop in
+                belongsToDisplay(key: key, displayIDs: uniqueDisplayIDs)
+                    && matchesGeneratedPath(desktop.generatedPath, expectedPath: expectedPath)
+                    && isUsableOriginal(desktop)
+            })?.value {
+                return sameDisplay
             }
-            return URL(fileURLWithPath: storedPath).standardizedFileURL.path == generatedPath
-        }?.value
+        }
+
+        let sortedSaved = saved.sorted { $0.key < $1.key }
+
+        for expectedPath in candidatePaths {
+            if let crossDisplay = sortedSaved.first(where: { _, desktop in
+                matchesGeneratedPath(desktop.generatedPath, expectedPath: expectedPath)
+                    && isUsableOriginal(desktop)
+            })?.value {
+                return crossDisplay
+            }
+        }
+
+        if let fallbackStoredDesktop, isUsableOriginal(fallbackStoredDesktop) {
+            return fallbackStoredDesktop
+        }
+
+        // If an unplugged display kept a retired WandelBar render in Index.plist whose
+        // generatedPath has since been replaced, match a surviving stored original by the
+        // sanitized source stem embedded in the generated filename, then by shared Space.
+        for generatedURL in generatedURLs {
+            let fileName = generatedURL.deletingPathExtension().lastPathComponent
+            let matchingByStem = sortedSaved.filter { _, desktop in
+                guard isExistingUsableOriginal(desktop), let originalURL = desktop.url else {
+                    return false
+                }
+                let stem = GeneratedWallpaperPaths.safeSourceName(for: originalURL)
+                return !stem.isEmpty && fileName.contains("-\(stem)-")
+            }
+            if let spaceUUID,
+               let sameSpaceStem = matchingByStem.first(where: { key, _ in
+                   key.hasSuffix("::\(spaceUUID)")
+               })?.value {
+                return sameSpaceStem
+            }
+            if let firstStem = matchingByStem.first?.value {
+                return firstStem
+            }
+        }
+
+        if let spaceUUID,
+           let sameSpaceOtherDisplay = sortedSaved.first(where: { key, desktop in
+               key.hasSuffix("::\(spaceUUID)") && isExistingUsableOriginal(desktop)
+           })?.value {
+            return sameSpaceOtherDisplay
+        }
+
+        return nil
+    }
+
+    private static func belongsToDisplay(key: String, displayIDs: Set<String>) -> Bool {
+        displayIDs.contains(key)
+            || displayIDs.contains { key.hasPrefix($0 + "::") }
+    }
+
+    private static func matchesGeneratedPath(_ storedPath: String?, expectedPath: String) -> Bool {
+        guard let storedPath else { return false }
+        return URL(fileURLWithPath: storedPath).standardizedFileURL.path == expectedPath
     }
 }

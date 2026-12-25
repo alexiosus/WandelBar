@@ -12,6 +12,7 @@ private final class FakeWallpaperEffectController: WallpaperEffectControlling {
     var isCurrentSpaceCustomized = false
     var isCurrentSpaceEffectEnabled = true
     var dontApplyOnLockScreen = false
+    var isMenuBarIconHidden = false
     var globalSettings = WallpaperEffectSettings.default
     var spaceSettings = WallpaperEffectSettings.default
     var lastUpdatedScope: EffectScope?
@@ -70,6 +71,10 @@ private final class FakeWallpaperEffectController: WallpaperEffectControlling {
 
     func setDontApplyOnLockScreen(_ enabled: Bool) {
         dontApplyOnLockScreen = enabled
+    }
+
+    func setMenuBarIconHidden(_ hidden: Bool) {
+        isMenuBarIconHidden = hidden
     }
 
     func presetPreviewContext() async -> PresetPreviewContext? {
@@ -981,4 +986,50 @@ private final class RecordingMenuBarDialogPresenter: MenuBarDialogPresenting {
     controller.onPresetPreviewContextRequested = nil
     let preview = try #require(model.presetPreviews[added.id])
     #expect(preview !== sample)
+}
+
+@Test @MainActor func hidingMenuBarIconRequiresConfirmationAndNotifiesPresenter() {
+    let controller = FakeWallpaperEffectController()
+    let model = MenuBarPopoverModel(controller: controller)
+    var confirmationCallbackCount = 0
+    model.onMenuBarIconHideConfirmed = { confirmationCallbackCount += 1 }
+
+    #expect(!model.hideMenuBarIcon)
+    #expect(!model.isHideMenuBarIconConfirmationPresented)
+
+    model.requestSetMenuBarIconHidden(true)
+
+    #expect(model.isHideMenuBarIconConfirmationPresented)
+    #expect(!model.hideMenuBarIcon)
+    #expect(!controller.isMenuBarIconHidden)
+    #expect(confirmationCallbackCount == 0)
+
+    model.cancelHideMenuBarIcon()
+
+    #expect(!model.isHideMenuBarIconConfirmationPresented)
+    #expect(!model.hideMenuBarIcon)
+    #expect(!controller.isMenuBarIconHidden)
+    #expect(confirmationCallbackCount == 0)
+
+    model.requestSetMenuBarIconHidden(true)
+    model.confirmHideMenuBarIcon()
+
+    #expect(!model.isHideMenuBarIconConfirmationPresented)
+    #expect(model.hideMenuBarIcon)
+    #expect(controller.isMenuBarIconHidden)
+    #expect(confirmationCallbackCount == 1)
+}
+
+@Test @MainActor func unhidingMenuBarIconAppliesImmediatelyWithoutConfirmation() {
+    let controller = FakeWallpaperEffectController()
+    controller.isMenuBarIconHidden = true
+    let model = MenuBarPopoverModel(controller: controller)
+
+    #expect(model.hideMenuBarIcon)
+
+    model.requestSetMenuBarIconHidden(false)
+
+    #expect(!model.isHideMenuBarIconConfirmationPresented)
+    #expect(!model.hideMenuBarIcon)
+    #expect(!controller.isMenuBarIconHidden)
 }

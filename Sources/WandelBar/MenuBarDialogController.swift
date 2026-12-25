@@ -7,6 +7,7 @@ protocol MenuBarDialogPresenting: AnyObject {
     func presentPresetImport()
     func presentPresetExport()
     func presentAbout()
+    func presentAppIconPicker()
     func presentTextureManagement()
     func presentPresetSharing()
     func presentCommunityGallery()
@@ -14,6 +15,7 @@ protocol MenuBarDialogPresenting: AnyObject {
 
 extension MenuBarDialogPresenting {
     func presentAbout() {}
+    func presentAppIconPicker() {}
     func presentTextureManagement() {}
     func presentPresetSharing() {}
     func presentCommunityGallery() {}
@@ -131,6 +133,17 @@ final class MenuBarDialogController: NSObject, MenuBarDialogPresenting, NSWindow
         dismissPopover()
         closeWindow()
         replaceWindow(title: "About WandelBar") { AboutWandelBarView() }
+    }
+
+    func presentAppIconPicker() {
+        dismissPopover()
+        closeWindow()
+        replaceWindow(title: "App Icon") {
+            AppIconPickerView(
+                manager: AppIconManager.shared,
+                onDone: { [weak self] in self?.closeWindow() }
+            )
+        }
     }
 
     func presentTextureManagement() {

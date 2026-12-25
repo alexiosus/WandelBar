@@ -11,6 +11,7 @@ protocol WallpaperEffectControlling: AnyObject {
     var isCurrentSpaceCustomized: Bool { get }
     var isCurrentSpaceEffectEnabled: Bool { get }
     var dontApplyOnLockScreen: Bool { get }
+    var isMenuBarIconHidden: Bool { get }
     var presetPreviewMenuBarHeight: CGFloat { get }
     var editingSpaceUUID: String? { get }
     var hasCurrentSpaceSettingsOverride: Bool { get }
@@ -24,16 +25,19 @@ protocol WallpaperEffectControlling: AnyObject {
     func clearCurrentSpaceOverride()
     func setCurrentSpaceEffectEnabled(_ enabled: Bool)
     func setDontApplyOnLockScreen(_ enabled: Bool)
+    func setMenuBarIconHidden(_ hidden: Bool)
     func presetPreviewContext() async -> PresetPreviewContext?
 }
 
 extension WallpaperEffectControlling {
     var editingSpaceUUID: String? { nil }
     var hasCurrentSpaceSettingsOverride: Bool { isCurrentSpaceCustomized }
+    var isMenuBarIconHidden: Bool { false }
     var referencedTextureIDs: Set<String> {
         Set([effectSettings(for: .global), effectSettings(for: .currentSpace)].compactMap(\.textureID))
     }
     var presetPreviewMenuBarHeight: CGFloat { 24 }
+    func setMenuBarIconHidden(_ hidden: Bool) {}
     func presetPreviewContext() async -> PresetPreviewContext? { nil }
 }
 
@@ -59,6 +63,8 @@ final class MenuBarPopoverModel: ObservableObject {
     @Published var textureVerticalPositionPercent: Double = 0
     @Published var launchAtLogin = false
     @Published var dontApplyOnLockScreen = false
+    @Published private(set) var hideMenuBarIcon = false
+    @Published private(set) var isHideMenuBarIconConfirmationPresented = false
     @Published private(set) var scope: EffectScope = .global
     @Published private(set) var canCustomizeSpace = false
     @Published private(set) var isSpaceCustomized = false
@@ -95,6 +101,7 @@ final class MenuBarPopoverModel: ObservableObject {
     /// Owns every file panel and package window. Kept weak: the presenter is retained by
     /// the menu bar controller, which also owns this model.
     weak var dialogPresenter: (any MenuBarDialogPresenting)?
+    var onMenuBarIconHideConfirmed: (() -> Void)?
 
     private let controller: any WallpaperEffectControlling
     private let presetStore: EffectPresetStore
@@ -415,6 +422,7 @@ final class MenuBarPopoverModel: ObservableObject {
         loadSettings()
         launchAtLogin = Self.isLaunchAtLoginEnabled
         dontApplyOnLockScreen = controller.dontApplyOnLockScreen
+        hideMenuBarIcon = controller.isMenuBarIconHidden
         isLoadingFromController = false
     }
 
@@ -699,6 +707,7 @@ final class MenuBarPopoverModel: ObservableObject {
     }
 
     func requestAbout() { dialogPresenter?.presentAbout() }
+    func requestAppIconPicker() { dialogPresenter?.presentAppIconPicker() }
     func requestTextureManagement() { dialogPresenter?.presentTextureManagement() }
     func requestPresetSharing() { dialogPresenter?.presentPresetSharing() }
     func requestCommunityGallery() { dialogPresenter?.presentCommunityGallery() }
@@ -860,6 +869,31 @@ final class MenuBarPopoverModel: ObservableObject {
         controller.setDontApplyOnLockScreen(enabled)
     }
 
+    func requestSetMenuBarIconHidden(_ hidden: Bool) {
+        guard !isLoadingFromController else { return }
+        if hidden {
+            guard !hideMenuBarIcon else { return }
+            isHideMenuBarIconConfirmationPresented = true
+        } else {
+            isHideMenuBarIconConfirmationPresented = false
+            guard hideMenuBarIcon else { return }
+            hideMenuBarIcon = false
+            controller.setMenuBarIconHidden(false)
+        }
+    }
+
+    func confirmHideMenuBarIcon() {
+        isHideMenuBarIconConfirmationPresented = false
+        hideMenuBarIcon = true
+        controller.setMenuBarIconHidden(true)
+        onMenuBarIconHideConfirmed?()
+    }
+
+    func cancelHideMenuBarIcon() {
+        isHideMenuBarIconConfirmationPresented = false
+        hideMenuBarIcon = controller.isMenuBarIconHidden
+    }
+
     func requestQuit() {
         if isEnabled {
             isQuitConfirmationPresented = true
@@ -1001,6 +1035,19 @@ struct MenuBarPopoverView: View {
                 }
             } message: {
                 Text(quitConfirmationMessage)
+            }
+            .alert("Hide Menu Bar Icon?", isPresented: Binding(
+                get: { model.isHideMenuBarIconConfirmationPresented },
+                set: { if !$0 { model.cancelHideMenuBarIcon() } }
+            )) {
+                Button("Hide Icon") {
+                    model.confirmHideMenuBarIcon()
+                }
+                Button("Cancel", role: .cancel) {
+                    model.cancelHideMenuBarIcon()
+                }
+            } message: {
+                Text("WandelBar will keep running in the background. Launch WandelBar again from Applications, Spotlight, or Launchpad anytime to open its settings.")
             }
     }
 
@@ -1164,6 +1211,12 @@ struct MenuBarPopoverView: View {
                 Toggle("Don't Apply on Lock Screen", isOn: Binding(
                     get: { model.dontApplyOnLockScreen },
                     set: { model.setDontApplyOnLockScreen($0) }
+                ))
+                .toggleStyle(.switch)
+
+                Toggle("Hide Menu Bar Icon", isOn: Binding(
+                    get: { model.hideMenuBarIcon },
+                    set: { model.requestSetMenuBarIconHidden($0) }
                 ))
                 .toggleStyle(.switch)
 
@@ -1540,6 +1593,7 @@ struct MenuBarPopoverView: View {
                 Button("About WandelBar…", action: model.requestAbout)
                 UpdateMenu()
                 Divider()
+                Button("App Icon…", action: model.requestAppIconPicker)
                 Menu("Maintenance") {
                     Button("Manage Textures…", action: model.requestTextureManagement)
                     Toggle("Clean up macOS wallpaper cache automatically", isOn: $automaticCacheCleanup)

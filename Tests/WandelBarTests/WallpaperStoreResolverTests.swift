@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import WandelBar
@@ -201,4 +202,84 @@ private func desktop(marker: String) -> [String: Any] {
     ] {
         #expect(!WallpaperStoreResolver.isDynamicWallpaperPlaceholder(URL(fileURLWithPath: path)))
     }
+}
+
+@Test func missingWallpaperFileReturnsUnavailableImmediatelyWithoutQuickLookHang() {
+    let display = DisplaySnapshot(
+        id: "test-display",
+        localizedName: "Test Display",
+        frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+        backingScaleFactor: 2,
+        statusBarThickness: 24
+    )
+    let missingURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("nonexistent-\(UUID().uuidString).jpg")
+
+    let start = Date()
+    let resolution = WallpaperStoreResolver().preparedSource(originalURL: missingURL, for: display)
+    let elapsed = Date().timeIntervalSince(start)
+
+    if case .unavailable = resolution {
+        #expect(elapsed < 1.0)
+    } else {
+        Issue.record("Expected .unavailable for missing wallpaper file, got \(resolution)")
+    }
+}
+
+@Test func readableUserImageResolvesDirectlyWithoutQuickLookCopy() throws {
+    let fileManager = FileManager.default
+    let directory = fileManager.temporaryDirectory
+        .appendingPathComponent("direct-image-\(UUID().uuidString)", isDirectory: true)
+    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? fileManager.removeItem(at: directory) }
+
+    let sampleURL = try #require(PresetSampleBackground.renderURL)
+    let userImageURL = directory.appendingPathComponent("wallpaper.png")
+    try fileManager.copyItem(at: sampleURL, to: userImageURL)
+
+    let display = DisplaySnapshot(
+        id: "test-display",
+        localizedName: "Test Display",
+        frame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+        backingScaleFactor: 2,
+        statusBarThickness: 24
+    )
+
+    let resolution = WallpaperStoreResolver().preparedSource(originalURL: userImageURL, for: display)
+    let source = try #require(resolution.source)
+    #expect(!source.usesPreparedRenderFile)
+    #expect(source.renderURL.standardizedFileURL == userImageURL.standardizedFileURL)
+}
+
+@Test func encodedOptionValuesParseSystemSettingsPlacements() throws {
+    func desktopWithPlacement(_ id: String) throws -> [String: Any] {
+        let encoded = try PropertyListSerialization.data(
+            fromPropertyList: [
+                "values": [
+                    "placement": ["picker": ["_0": ["id": id]]],
+                    "color": ["color": ["_0": ["color": ["components": [0.25, 0.4, 0.65, 1.0]]]]]
+                ]
+            ],
+            format: .binary,
+            options: 0
+        )
+        return ["Content": ["EncodedOptionValues": encoded]]
+    }
+
+    let fill = try #require(WallpaperStoreResolver.desktopOptions(fromDesktop: desktopWithPlacement("FillScreen")))
+    #expect(fill.imageScaling == Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue))
+    #expect(fill.allowClipping == true)
+    #expect(fill.fillColorData != nil)
+
+    let fit = try #require(WallpaperStoreResolver.desktopOptions(fromDesktop: desktopWithPlacement("FitToScreen")))
+    #expect(fit.imageScaling == Int(NSImageScaling.scaleProportionallyUpOrDown.rawValue))
+    #expect(fit.allowClipping == false)
+
+    let stretch = try #require(WallpaperStoreResolver.desktopOptions(fromDesktop: desktopWithPlacement("StretchToFillScreen")))
+    #expect(stretch.imageScaling == Int(NSImageScaling.scaleAxesIndependently.rawValue))
+    #expect(stretch.allowClipping == false)
+
+    let center = try #require(WallpaperStoreResolver.desktopOptions(fromDesktop: desktopWithPlacement("Center")))
+    #expect(center.imageScaling == Int(NSImageScaling.scaleNone.rawValue))
+    #expect(center.allowClipping == false)
 }

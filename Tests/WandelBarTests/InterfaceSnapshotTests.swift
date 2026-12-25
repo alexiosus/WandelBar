@@ -33,7 +33,19 @@ import Testing
     let model = MenuBarPopoverModel(controller: SnapshotWallpaperController(), presetStore: presets,
         textureStore: fixture.store, libraryStore: PresetLibraryStore(defaults: fixture.defaults))
     await model.preparePresetPreviews()
+    let popoverView = NSHostingView(rootView: MenuBarPopoverView(model: model)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.colorScheme, .light))
+    let popoverHeight = max(400, ceil(popoverView.fittingSize.height))
+    try snapshot(MenuBarPopoverView(model: model), size: CGSize(width: 360, height: popoverHeight), name: "popover", directory: directory)
     try snapshot(AboutWandelBarView(), size: CGSize(width: 518, height: 270), name: "about", directory: directory)
+    let iconManager = AppIconManager(
+        defaults: fixture.defaults,
+        storageKey: "qa-app-icon",
+        applyApplicationIcon: { _ in },
+        applyBundleIcon: { _ in }
+    )
+    try snapshot(AppIconPickerView(manager: iconManager, onDone: {}), size: CGSize(width: 520, height: 670), name: "app-icons", directory: directory)
     try snapshot(PresetCatalogView(model: model, dismiss: {}), size: CGSize(width: 360, height: 600), name: "library", directory: directory)
     let galleryService = CommunityCatalogService(configuration: .bundled(), cacheDirectory: fixture.directory.appendingPathComponent("gallery-cache"),
         transport: { _, _ in throw URLError(.notConnectedToInternet) })
