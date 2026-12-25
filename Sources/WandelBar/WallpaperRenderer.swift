@@ -21,10 +21,17 @@ enum WallpaperRendererError: LocalizedError {
     }
 }
 
+private struct SendableCIContext: @unchecked Sendable {
+    let context: CIContext
+}
+
 struct WallpaperRenderer {
-    private static let ciContext = CIContext(options: [
-        .useSoftwareRenderer: false
-    ])
+    private static let sharedCIContext = SendableCIContext(
+        context: CIContext(options: [
+            .useSoftwareRenderer: false
+        ])
+    )
+    private static var ciContext: CIContext { sharedCIContext.context }
     private static let baseImageCache = BaseImageCache()
 
     func render(
